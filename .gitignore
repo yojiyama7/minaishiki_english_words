@@ -29,6 +29,9 @@ vite.config.ts.timestamp-*
 *.[jJ][pP][eE][gG]
 *.[pP][nN][gG]
 *.[pP][dD][fF]
+# The word index built from the book (scripts/build-word-index.ts).
+words*.json
+*.traineddata
 /.claude/settings.local.json
 
 # Python

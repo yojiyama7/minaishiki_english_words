@@ -20,11 +20,15 @@
 	import {
 		availableStorageBytes,
 		deleteStoredFiles,
+		deleteWordIndex,
 		formatBytes,
 		listStoredFiles,
 		readStoredFile,
-		storeFiles
+		readWordIndex,
+		storeFiles,
+		storeWordIndex
 	} from '$lib/local-library';
+	import { parseWordIndex, searchWords, wordCount, type WordIndex } from '$lib/word-index';
 
 	type ViewMode = Side | 'both';
 	const parts: Part[] = ['text', 'panel'];
@@ -49,6 +53,12 @@
 	let dragging = $state(false);
 	let fileInput = $state<HTMLInputElement>();
 	let jumpInput = $state<HTMLInputElement>();
+	let wordFileInput = $state<HTMLInputElement>();
+	let searchInput = $state<HTMLInputElement>();
+
+	let wordIndex = $state<WordIndex | null>(null);
+	let searchQuery = $state('');
+	const searchResults = $derived(wordIndex ? searchWords(wordIndex, searchQuery) : []);
 
 	const urlCache = new Map<string, Promise<string>>();
 	let shownUrls = $state<Record<string, string | undefined>>({});
@@ -154,6 +164,42 @@
 		}
 	}
 
+	function submitSearch(event: SubmitEvent) {
+		event.preventDefault();
+		const first = searchResults[0];
+		if (first) {
+			goTo(first.unit, mode === 'both' ? 'both' : 'Q');
+			searchInput?.blur();
+		}
+	}
+
+	async function loadWordIndex() {
+		const text = await readWordIndex();
+		wordIndex = text === null ? null : parseWordIndex(JSON.parse(text));
+	}
+
+	async function registerWordIndex(file: File | undefined) {
+		if (!file) return;
+		importError = '';
+		importNotice = '';
+		try {
+			let json: unknown;
+			try {
+				json = JSON.parse(await file.text());
+			} catch {
+				throw new Error('単語データのJSONを読み取れませんでした。');
+			}
+			const index = parseWordIndex(json);
+			await storeWordIndex(JSON.stringify(index));
+			wordIndex = index;
+			importNotice = `単語データを登録しました（${wordCount(index)}語、${Object.keys(index.units).length}ユニット）。`;
+		} catch (error) {
+			importError = error instanceof Error ? error.message : String(error);
+		} finally {
+			if (wordFileInput) wordFileInput.value = '';
+		}
+	}
+
 	async function refreshStored(): Promise<BookSettings | null> {
 		stored = await listStoredFiles();
 		settings = stored.has(bookSettingsFilename)
@@ -232,9 +278,12 @@
 	}
 
 	async function removeLibrary() {
-		if (!confirm('この端末に保存した教材（PDFと切り出した画像）をすべて削除しますか？')) return;
+		if (!confirm('この端末に保存した教材（PDF・切り出した画像・単語データ）をすべて削除しますか？')) return;
 		clearUrlCache();
 		await deleteStoredFiles();
+		await deleteWordIndex();
+		wordIndex = null;
+		searchQuery = '';
 		await refreshStored();
 		importNotice = '';
 		drawerOpen = false;
@@ -243,7 +292,9 @@
 	function onDrop(event: DragEvent) {
 		event.preventDefault();
 		dragging = false;
-		importPdf(event.dataTransfer?.files[0]);
+		const file = event.dataTransfer?.files[0];
+		if (file && (/\.json$/i.test(file.name) || file.type === 'application/json')) registerWordIndex(file);
+		else importPdf(file);
 	}
 
 	function onKeydown(event: KeyboardEvent) {
@@ -261,6 +312,10 @@
 		else if (event.key === 'a') mode = 'A';
 		else if (event.key === 'b') mode = 'both';
 		else if (event.key === 'o') showOriginal = !showOriginal;
+		else if (event.key === '/') {
+			drawerOpen = true;
+			searchInput?.focus({ preventScroll: true });
+		}
 		else if (/^[0-9]$/.test(event.key)) {
 			// Typing a number starts a jump: the digit lands in the Unit field, which keeps the focus.
 			jumpValue = event.key;
@@ -294,6 +349,9 @@
 		firstPageInput = readSetting(firstPageKey) ?? firstPageInput;
 		const onHashChange = () => applyLocation(location.hash);
 		addEventListener('hashchange', onHashChange);
+		loadWordIndex().catch((error) => {
+			importError = `登録済みの単語データを読み込めませんでした。${error instanceof Error ? error.message : ''}`;
+		});
 		refreshStored().then(
 			() => {
 				if (!unitAvailable(unit) && availableUnits.length) unit = availableUnits[0];
@@ -381,6 +439,13 @@
 	hidden
 	onchange={(event) => importPdf(event.currentTarget.files?.[0])}
 />
+<input
+	bind:this={wordFileInput}
+	type="file"
+	accept=".json,application/json"
+	hidden
+	onchange={(event) => registerWordIndex(event.currentTarget.files?.[0])}
+/>
 
 {#snippet importStatus()}
 	{#if importing}
@@ -431,14 +496,20 @@
 			{@render firstPageField()}
 			<div class="import-actions">
 				<button class="primary" disabled={importing} onclick={() => fileInput?.click()}>PDFを選択</button>
+				<button class="secondary" disabled={importing} onclick={() => wordFileInput?.click()}>
+					単語データを登録{wordIndex ? '（登録済み）' : ''}
+				</button>
 			</div>
-			<p class="hint">PDFをここにドラッグ＆ドロップもできます</p>
+			<p class="hint">PDF・単語データ（JSON）はここにドラッグ＆ドロップもできます</p>
 			{#if hasLegacyImages && !importing}
 				<p class="message notice">以前の形式（ZIP・フォルダ）で取り込んだ画像が残っています。PDFを取り込むと置き換わります。</p>
 			{/if}
 			{@render importStatus()}
 			<p class="fine">
 				PDFはこのブラウザの中でページを描画し、Unitごとに「問題文・訳文」と「CHECK YOUR VOCABULARY・ANSWERS」の枠を切り出して端末内の保存領域に保管します。サーバーへは送信されません。2回目以降は取り込み済みのデータを使います。
+			</p>
+			<p class="fine">
+				単語データは、手元のPDFから付属のスクリプト（<code>npm run words</code>）で作るJSONです。本の内容を含むため、このサイトには含まれていません。他の人と共有しないでください。
 			</p>
 		</div>
 	</main>
@@ -491,6 +562,49 @@
 		</header>
 
 		<aside id="unit-drawer" class="drawer" class:open={drawerOpen} aria-label="ユニット一覧">
+			<form class="jump search" role="search" onsubmit={submitSearch}>
+				<input
+					type="search"
+					placeholder={wordIndex ? '単語を検索' : '単語データ未登録'}
+					aria-label="単語を検索"
+					autocomplete="off"
+					autocapitalize="off"
+					spellcheck="false"
+					disabled={!wordIndex}
+					bind:this={searchInput}
+					bind:value={searchQuery}
+					onkeydown={(event) => {
+						if (event.key === 'Escape') {
+							searchQuery = '';
+							searchInput?.blur();
+						}
+					}}
+				/>
+			</form>
+			{#if !wordIndex}
+				<p class="fine search-hint">
+					単語データを登録すると検索できます。
+					<button class="link" onclick={() => wordFileInput?.click()}>登録する</button>
+				</p>
+			{:else if searchQuery.trim()}
+				{#if searchResults.length}
+					<ul class="search-results">
+						{#each searchResults as result (`${result.unit}:${result.word}`)}
+							<li>
+								<button
+									aria-current={result.unit === unit}
+									onclick={() => goTo(result.unit, mode === 'both' ? 'both' : 'Q')}
+								>
+									<span class="result-word">{result.word}</span>
+									<span class="result-unit">Unit {result.unit}</span>
+								</button>
+							</li>
+						{/each}
+					</ul>
+				{:else}
+					<p class="fine search-hint">見つかりません</p>
+				{/if}
+			{/if}
 			<form class="jump" onsubmit={submitJump}>
 				<input
 					type="number"
@@ -526,13 +640,19 @@
 						{#if settings.fallbackUnits.length}<br />自動で切り出せなかったUnit: {formatUnitRanges(settings.fallbackUnits)}{/if}
 					</p>
 				{/if}
+				<p class="muted">
+					{wordIndex ? `単語データ: ${wordCount(wordIndex)}語 登録済み` : '単語データ: 未登録'}
+				</p>
 				{@render importStatus()}
 				{@render firstPageField()}
 				<div class="library-actions">
 					<button disabled={importing} onclick={() => fileInput?.click()}>PDFを取り込み直す</button>
+					<button disabled={importing} onclick={() => wordFileInput?.click()}>
+						単語データを{wordIndex ? '登録し直す' : '登録'}
+					</button>
 					<button class="danger" disabled={importing} onclick={removeLibrary}>端末から削除</button>
 				</div>
-				<p class="fine">← → でユニット移動、Space で Q/A 切替、O で元のページ。スマホは左右スワイプで移動。</p>
+				<p class="fine">← → でユニット移動、Space で Q/A 切替、O で元のページ、/ で単語検索。スマホは左右スワイプで移動。</p>
 			</section>
 		</aside>
 		{#if drawerOpen}
@@ -873,6 +993,67 @@
 		border-radius: 8px;
 		padding: 8px 12px;
 		font-size: 0.85rem;
+	}
+	.search {
+		margin-bottom: 8px;
+	}
+	.search-hint {
+		margin: 0 0 12px;
+	}
+	.link {
+		border: none;
+		background: none;
+		padding: 0;
+		color: var(--accent);
+		text-decoration: underline;
+		font-size: inherit;
+	}
+	.search-results {
+		list-style: none;
+		margin: 0 0 12px;
+		padding: 0;
+		max-height: 40vh;
+		overflow-y: auto;
+		border: 1px solid var(--border);
+		border-radius: 8px;
+	}
+	.search-results li + li {
+		border-top: 1px solid var(--border);
+	}
+	.search-results button {
+		display: flex;
+		width: 100%;
+		justify-content: space-between;
+		align-items: baseline;
+		gap: 8px;
+		border: none;
+		background: none;
+		padding: 8px 10px;
+		text-align: left;
+	}
+	.search-results button:hover {
+		background: var(--surface-2);
+	}
+	.search-results button[aria-current='true'] .result-unit {
+		color: var(--accent);
+		font-weight: 700;
+	}
+	.result-word {
+		overflow-wrap: anywhere;
+	}
+	.result-unit {
+		flex: none;
+		color: var(--muted);
+		font-size: 0.85rem;
+		font-variant-numeric: tabular-nums;
+	}
+	.secondary {
+		margin-top: 8px;
+		background: var(--surface-2);
+		border: 1px solid var(--border);
+		border-radius: 999px;
+		padding: 12px 20px;
+		font-size: 1rem;
 	}
 	.unit-grid {
 		display: grid;

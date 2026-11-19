@@ -52,6 +52,42 @@ export async function deleteStoredFiles(): Promise<void> {
 	});
 }
 
+// The word index lives in its own directory so re-importing the PDF keeps it.
+const wordIndexDirectoryName = 'word-index';
+const wordIndexFilename = 'words.json';
+
+export async function storeWordIndex(json: string): Promise<void> {
+	const root = await navigator.storage.getDirectory();
+	const directory = await root.getDirectoryHandle(wordIndexDirectoryName, { create: true });
+	const writable = await (await directory.getFileHandle(wordIndexFilename, { create: true })).createWritable();
+	try {
+		await writable.write(json);
+		await writable.close();
+	} catch (error) {
+		await writable.abort().catch(() => undefined);
+		throw error;
+	}
+}
+
+/** The stored word index as text, or null when none has been registered. */
+export async function readWordIndex(): Promise<string | null> {
+	const root = await navigator.storage.getDirectory();
+	try {
+		const directory = await root.getDirectoryHandle(wordIndexDirectoryName);
+		return await (await (await directory.getFileHandle(wordIndexFilename)).getFile()).text();
+	} catch (error) {
+		if (error instanceof DOMException && error.name === 'NotFoundError') return null;
+		throw error;
+	}
+}
+
+export async function deleteWordIndex(): Promise<void> {
+	const root = await navigator.storage.getDirectory();
+	await root.removeEntry(wordIndexDirectoryName, { recursive: true }).catch((error) => {
+		if (!(error instanceof DOMException && error.name === 'NotFoundError')) throw error;
+	});
+}
+
 export async function availableStorageBytes(): Promise<number | undefined> {
 	const estimate = await navigator.storage.estimate?.();
 	return estimate?.quota === undefined

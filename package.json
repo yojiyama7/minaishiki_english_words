@@ -12,15 +12,18 @@
 		"preview": "vite preview",
 		"prepare": "svelte-kit sync || echo ''",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
-		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch"
+		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
+		"words": "node --experimental-strip-types scripts/build-word-index.ts"
 	},
 	"devDependencies": {
+		"@napi-rs/canvas": "^1.1.1",
 		"@sveltejs/adapter-static": "^3.0.10",
 		"@sveltejs/kit": "^2.63.0",
 		"@sveltejs/vite-plugin-svelte": "^7.1.2",
 		"@types/node": "^26.5.1",
 		"svelte": "^5.56.1",
 		"svelte-check": "^4.6.0",
+		"tesseract.js": "^7.0.0",
 		"typescript": "^6.0.3",
 		"vite": "^8.0.16"
 	},
