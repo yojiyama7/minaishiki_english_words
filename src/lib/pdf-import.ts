@@ -12,9 +12,9 @@ export async function openPdf(file: Blob): Promise<PDFDocumentProxy> {
 	return getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
 }
 
-export async function renderPage(pdf: PDFDocumentProxy, pageNumber: number, width = renderWidth) {
+async function renderPage(pdf: PDFDocumentProxy, pageNumber: number) {
 	const page = await pdf.getPage(pageNumber);
-	const viewport = page.getViewport({ scale: width / page.getViewport({ scale: 1 }).width });
+	const viewport = page.getViewport({ scale: renderWidth / page.getViewport({ scale: 1 }).width });
 	const canvas = document.createElement('canvas');
 	canvas.width = Math.round(viewport.width);
 	canvas.height = Math.round(viewport.height);
@@ -59,7 +59,7 @@ export type CroppedUnits = { files: File[]; fallbackUnits: number[] };
 export async function cropBook(
 	pdf: PDFDocumentProxy,
 	firstPage: number,
-	onPair: (cropped: CroppedUnits, done: number, total: number) => Promise<void>
+	onPair: (cropped: CroppedUnits, done: number, total: number) => void
 ): Promise<void> {
 	const lastPage = lastPageNeeded(firstPage);
 	if (firstPage < 1 || pdf.numPages < lastPage) {
@@ -93,6 +93,6 @@ export async function cropBook(
 			}
 			canvas.width = canvas.height = 0;
 		}
-		await onPair({ files, fallbackUnits: [...fallbackUnits] }, pair + 1, pairs);
+		onPair({ files, fallbackUnits: [...fallbackUnits] }, pair + 1, pairs);
 	}
 }

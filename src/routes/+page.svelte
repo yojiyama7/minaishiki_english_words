@@ -2,8 +2,6 @@
 	import { onMount, untrack } from 'svelte';
 	import type { PDFDocumentProxy } from 'pdfjs-dist';
 	import {
-		bookFilename,
-		bookSettingsFilename,
 		defaultFirstPage,
 		formatUnitRanges,
 		imageFilename,
@@ -12,11 +10,9 @@
 		parseLocation,
 		unitCount,
 		units,
-		type BookSettings,
 		type Part,
 		type Side
 	} from '$lib/catalog';
-	import { unitPages } from '$lib/crop-layout';
 	import {
 		availableStorageBytes,
 		deleteStoredFiles,
@@ -28,7 +24,9 @@
 		storeFiles,
 		storeWordIndex
 	} from '$lib/local-library';
+	import { readUnitImages, unitZipFilename } from '$lib/unit-zip';
 	import { parseWordIndex, searchWords, wordCount, type WordIndex } from '$lib/word-index';
+	import { createZip } from '$lib/zip';
 
 	type ViewMode = Side | 'both';
 	const parts: Part[] = ['text', 'panel'];
@@ -38,10 +36,8 @@
 
 	let status = $state<'loading' | 'unsupported' | 'ready'>('loading');
 	let stored = $state(new Set<string>());
-	let settings = $state<BookSettings | null>(null);
 	let unit = $state(1);
 	let mode = $state<ViewMode>('Q');
-	let showOriginal = $state(false);
 	let drawerOpen = $state(false);
 	let jumpValue = $state('');
 
@@ -51,7 +47,12 @@
 	let importError = $state('');
 	let importNotice = $state('');
 	let dragging = $state(false);
-	let fileInput = $state<HTMLInputElement>();
+	let cropping = $state(false);
+	let cropProgress = $state('');
+	let cropError = $state('');
+	let cropNotice = $state('');
+	let zipInput = $state<HTMLInputElement>();
+	let pdfInput = $state<HTMLInputElement>();
 	let jumpInput = $state<HTMLInputElement>();
 	let wordFileInput = $state<HTMLInputElement>();
 	let searchInput = $state<HTMLInputElement>();
@@ -104,26 +105,10 @@
 
 	const imageUrl = (name: string) => cachedUrl(name, () => readStoredFile(name));
 
-	// The original pages are rendered from the stored PDF only when asked for.
-	let pdfPromise: Promise<PDFDocumentProxy> | null = null;
-	function originalPageUrl(page: number) {
-		return cachedUrl(`page:${page}`, async () => {
-			const { openPdf, renderPage } = await import('$lib/pdf-import');
-			pdfPromise ??= readStoredFile(bookFilename).then(openPdf);
-			pdfPromise.catch(() => (pdfPromise = null));
-			const canvas = await renderPage(await pdfPromise, page, 1100);
-			return new Promise<Blob>((resolve, reject) =>
-				canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('render failed'))), 'image/jpeg', 0.85)
-			);
-		});
-	}
-
 	function clearUrlCache() {
 		for (const url of urlCache.values()) url.then(URL.revokeObjectURL, () => undefined);
 		urlCache.clear();
 		shownUrls = {};
-		pdfPromise?.then((pdf) => pdf.loadingTask.destroy(), () => undefined);
-		pdfPromise = null;
 	}
 
 	function applyLocation(hash: string) {
@@ -200,32 +185,21 @@
 		}
 	}
 
-	async function refreshStored(): Promise<BookSettings | null> {
+	async function refreshStored() {
 		stored = await listStoredFiles();
-		settings = stored.has(bookSettingsFilename)
-			? JSON.parse(await (await readStoredFile(bookSettingsFilename)).text())
-			: null;
-		return settings;
 	}
 
-	async function importPdf(file: File | undefined) {
+	/** Replaces the stored images with those of a ZIP made by cropPdf. */
+	async function importZip(file: File | undefined) {
 		if (!file || importing) return;
-		const firstPage = Number(firstPageInput);
 		importError = '';
 		importNotice = '';
-		if (!Number.isInteger(firstPage) || firstPage < 1) {
-			importError = 'Unit 1 のページ番号を入力してください。';
-			return;
-		}
-		if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') {
-			importError = 'PDFファイルを選択してください。';
-			return;
-		}
 		importing = true;
-		writeSetting(firstPageKey, String(firstPage));
+		importProgress = 'ZIPを開いています';
 		try {
-			// The PDF is kept for the original-page view; the crops add roughly twice its size.
-			const needed = file.size * 3;
+			// Everything is read before the stored images are deleted, so a broken ZIP loses nothing.
+			const images = await readUnitImages(file);
+			const needed = images.reduce((sum, image) => sum + image.size, 0);
 			const available = await availableStorageBytes();
 			if (available !== undefined && available < needed) {
 				throw new Error(
@@ -234,38 +208,18 @@
 			}
 			await navigator.storage.persist?.().catch(() => false);
 
-			importProgress = 'PDFを開いています';
-			const { openPdf, cropBook } = await import('$lib/pdf-import');
-			let pdf: PDFDocumentProxy;
-			try {
-				pdf = await openPdf(file);
-			} catch (error) {
-				throw new Error(`PDFを開けませんでした。${error instanceof Error ? error.message : ''}`);
-			}
-			try {
-				clearUrlCache();
-				await deleteStoredFiles();
-				stored = new Set();
-				settings = null;
-				const fallbackUnits: number[] = [];
-				await cropBook(pdf, firstPage, async (cropped, done, total) => {
-					await storeFiles(cropped.files);
-					fallbackUnits.push(...cropped.fallbackUnits);
-					importProgress = `切り出しています: Unit ${done * 2}/${unitCount}（${Math.round((done / total) * 100)}%）`;
-				});
-				importProgress = 'PDFを保存しています';
-				const bookSettings: BookSettings = { firstPage, fallbackUnits };
-				await storeFiles([
-					new File([file], bookFilename, { type: 'application/pdf' }),
-					new File([JSON.stringify(bookSettings)], bookSettingsFilename, { type: 'application/json' })
-				]);
-			} finally {
-				await pdf.loadingTask.destroy();
-			}
-			const imported = await refreshStored();
-			importNotice = imported?.fallbackUnits.length
-				? `自動で切り出せなかったUnit（ページの半分を表示します）: ${formatUnitRanges(imported.fallbackUnits)}`
-				: `全${unitCount}ユニットを切り出しました。`;
+			clearUrlCache();
+			await deleteStoredFiles();
+			stored = new Set();
+			let done = 0;
+			await storeFiles(images, () => {
+				importProgress = `保存しています: ${++done}/${images.length}枚`;
+			});
+			await refreshStored();
+			const missing = units.filter((u) => !unitAvailable(u));
+			importNotice = missing.length
+				? `${availableUnits.length}ユニットを読み込みました。ZIPに画像がないUnit: ${formatUnitRanges(missing)}`
+				: `全${unitCount}ユニットを読み込みました。`;
 			if (!unitAvailable(unit) && availableUnits.length) unit = availableUnits[0];
 		} catch (error) {
 			importError = error instanceof Error ? error.message : String(error);
@@ -273,12 +227,65 @@
 		} finally {
 			importing = false;
 			importProgress = '';
-			if (fileInput) fileInput.value = '';
+			if (zipInput) zipInput.value = '';
+		}
+	}
+
+	/** Crops the scanned PDF into unit images and downloads them as a ZIP. Nothing is stored. */
+	async function cropPdf(file: File | undefined) {
+		if (!file || cropping) return;
+		const firstPage = Number(firstPageInput);
+		cropError = '';
+		cropNotice = '';
+		cropping = true;
+		cropProgress = 'PDFを開いています';
+		try {
+			if (!Number.isInteger(firstPage) || firstPage < 1) {
+				throw new Error('Unit 1 のページ番号を入力してください。');
+			}
+			writeSetting(firstPageKey, String(firstPage));
+			const { openPdf, cropBook } = await import('$lib/pdf-import');
+			let pdf: PDFDocumentProxy;
+			try {
+				pdf = await openPdf(file);
+			} catch (error) {
+				throw new Error(`PDFを開けませんでした。${error instanceof Error ? error.message : ''}`);
+			}
+			const files: File[] = [];
+			const fallbackUnits: number[] = [];
+			try {
+				await cropBook(pdf, firstPage, (cropped, done, total) => {
+					files.push(...cropped.files);
+					fallbackUnits.push(...cropped.fallbackUnits);
+					cropProgress = `切り出しています: Unit ${done * 2}/${unitCount}（${Math.round((done / total) * 100)}%）`;
+				});
+			} finally {
+				await pdf.loadingTask.destroy();
+			}
+			cropProgress = 'ZIPを作成しています';
+			const zip = await createZip(files);
+			const url = URL.createObjectURL(zip);
+			const link = document.createElement('a');
+			link.href = url;
+			link.download = unitZipFilename;
+			link.click();
+			// The browser may still be reading the blob right after the click.
+			setTimeout(() => URL.revokeObjectURL(url), 60_000);
+			cropNotice = `${unitZipFilename}（${formatBytes(zip.size)}、${files.length}枚）をダウンロードしました。このZIPを読み込むと使えます。`;
+			if (fallbackUnits.length) {
+				cropNotice += `\n自動で切り出せなかったUnit（ページの半分の画像にしました）: ${formatUnitRanges(fallbackUnits)}`;
+			}
+		} catch (error) {
+			cropError = error instanceof Error ? error.message : String(error);
+		} finally {
+			cropping = false;
+			cropProgress = '';
+			if (pdfInput) pdfInput.value = '';
 		}
 	}
 
 	async function removeLibrary() {
-		if (!confirm('この端末に保存した教材（PDF・切り出した画像・単語データ）をすべて削除しますか？')) return;
+		if (!confirm('この端末に保存した教材（切り出した画像・単語データ）をすべて削除しますか？')) return;
 		clearUrlCache();
 		await deleteStoredFiles();
 		await deleteWordIndex();
@@ -294,7 +301,7 @@
 		dragging = false;
 		const file = event.dataTransfer?.files[0];
 		if (file && (/\.json$/i.test(file.name) || file.type === 'application/json')) registerWordIndex(file);
-		else importPdf(file);
+		else importZip(file);
 	}
 
 	function onKeydown(event: KeyboardEvent) {
@@ -311,7 +318,6 @@
 		} else if (event.key === 'q') mode = 'Q';
 		else if (event.key === 'a') mode = 'A';
 		else if (event.key === 'b') mode = 'both';
-		else if (event.key === 'o') showOriginal = !showOriginal;
 		else if (event.key === '/') {
 			drawerOpen = true;
 			searchInput?.focus({ preventScroll: true });
@@ -377,29 +383,18 @@
 		writeSetting(viewModeKey, mode === 'both' ? 'both' : 'single');
 	});
 
-	function viewKeys(u: number, side: Side, original: boolean): string[] {
-		if (original && settings) {
-			const pages = unitPages(u, settings.firstPage);
-			return [`page:${side === 'Q' ? pages.q : pages.a}`];
-		}
-		return parts.map((part) => imageFilename(u, side, part));
-	}
-
-	function loadView(key: string): Promise<string> | null {
-		if (key.startsWith('page:')) return originalPageUrl(Number(key.slice(5)));
-		return stored.has(key) ? imageUrl(key) : null;
+	function viewKeys(u: number, side: Side): string[] {
+		return parts.map((part) => imageFilename(u, side, part)).filter((name) => stored.has(name));
 	}
 
 	// Load the visible images, then warm up the neighbours so paging feels instant.
 	$effect(() => {
 		const current = unit;
-		const keys = visibleSides.flatMap((side) => viewKeys(current, side, showOriginal));
+		const keys = visibleSides.flatMap((side) => viewKeys(current, side));
 		const available = stored;
 		let cancelled = false;
 		for (const key of keys) {
-			const url = loadView(key);
-			if (!url) continue;
-			url.then(
+			imageUrl(key).then(
 				(value) => {
 					// untrack: reading shownUrls here would make this effect re-run itself.
 					if (!cancelled) untrack(() => (shownUrls = { ...shownUrls, [key]: value }));
@@ -433,11 +428,18 @@
 <svelte:window onkeydown={onKeydown} />
 
 <input
-	bind:this={fileInput}
+	bind:this={zipInput}
+	type="file"
+	accept=".zip,application/zip"
+	hidden
+	onchange={(event) => importZip(event.currentTarget.files?.[0])}
+/>
+<input
+	bind:this={pdfInput}
 	type="file"
 	accept=".pdf,application/pdf"
 	hidden
-	onchange={(event) => importPdf(event.currentTarget.files?.[0])}
+	onchange={(event) => cropPdf(event.currentTarget.files?.[0])}
 />
 <input
 	bind:this={wordFileInput}
@@ -459,11 +461,29 @@
 	{/if}
 {/snippet}
 
-{#snippet firstPageField()}
-	<label class="first-page">
-		Unit 1 のページ番号
-		<input type="number" inputmode="numeric" min="1" disabled={importing} bind:value={firstPageInput} />
-	</label>
+{#snippet cropTool()}
+	<details class="crop-tool">
+		<summary>PDFから切り出してZIPを作る</summary>
+		<p class="fine">
+			スキャンした本のPDFと、Unit 1 が載っているページ番号（PDFビューアでの番号）を指定すると、切り出した画像をZIPでダウンロードします。処理はこのブラウザの中だけで行い、PDFは保存も送信もしません。
+		</p>
+		<label class="first-page">
+			Unit 1 のページ番号
+			<input type="number" inputmode="numeric" min="1" disabled={cropping} bind:value={firstPageInput} />
+		</label>
+		<button class="crop-button" disabled={cropping} onclick={() => pdfInput?.click()}>
+			PDFを選んで切り出し・ダウンロード
+		</button>
+		{#if cropping}
+			<p class="progress" role="status"><span class="spinner"></span>{cropProgress}</p>
+		{/if}
+		{#if cropError}
+			<p class="message error" role="alert">{cropError}</p>
+		{/if}
+		{#if cropNotice}
+			<p class="message notice">{cropNotice}</p>
+		{/if}
+	</details>
 {/snippet}
 
 {#if status === 'loading'}
@@ -491,26 +511,26 @@
 		>
 			<h1>薬袋式英単語ビューア</h1>
 			<p>
-				『薬袋式英単語暗記法』をスキャンしたPDFと、Unit 1 が載っているページ番号（PDFビューアでの番号）を指定してください。
+				『薬袋式英単語暗記法』から切り出した画像のZIP（<code>{unitZipFilename}</code>）を選択してください。
 			</p>
-			{@render firstPageField()}
 			<div class="import-actions">
-				<button class="primary" disabled={importing} onclick={() => fileInput?.click()}>PDFを選択</button>
+				<button class="primary" disabled={importing} onclick={() => zipInput?.click()}>ZIPを選択</button>
 				<button class="secondary" disabled={importing} onclick={() => wordFileInput?.click()}>
 					単語データを登録{wordIndex ? '（登録済み）' : ''}
 				</button>
 			</div>
-			<p class="hint">PDF・単語データ（JSON）はここにドラッグ＆ドロップもできます</p>
+			<p class="hint">ZIP・単語データ（JSON）はここにドラッグ＆ドロップもできます</p>
 			{#if hasLegacyImages && !importing}
-				<p class="message notice">以前の形式（ZIP・フォルダ）で取り込んだ画像が残っています。PDFを取り込むと置き換わります。</p>
+				<p class="message notice">以前の形式で取り込んだ画像が残っています。ZIPを読み込むと置き換わります。</p>
 			{/if}
 			{@render importStatus()}
 			<p class="fine">
-				PDFはこのブラウザの中でページを描画し、Unitごとに「問題文・訳文」と「CHECK YOUR VOCABULARY・ANSWERS」の枠を切り出して端末内の保存領域に保管します。サーバーへは送信されません。2回目以降は取り込み済みのデータを使います。
+				画像はこの端末の中の保存領域に保管し、サーバーへは送信しません。2回目以降は読み込み済みのデータを使います。
 			</p>
 			<p class="fine">
 				単語データは、手元のPDFから付属のスクリプト（<code>npm run words</code>）で作るJSONです。本の内容を含むため、このサイトには含まれていません。他の人と共有しないでください。
 			</p>
+			{@render cropTool()}
 		</div>
 	</main>
 {:else}
@@ -630,29 +650,19 @@
 				{/each}
 			</div>
 			<section class="library">
-				<label class="toggle">
-					<input type="checkbox" bind:checked={showOriginal} disabled={!stored.has(bookFilename)} />
-					元のページを表示
-				</label>
-				{#if settings}
-					<p class="muted">
-						PDFの {settings.firstPage} ページを Unit 1 として取り込み済み
-						{#if settings.fallbackUnits.length}<br />自動で切り出せなかったUnit: {formatUnitRanges(settings.fallbackUnits)}{/if}
-					</p>
-				{/if}
 				<p class="muted">
 					{wordIndex ? `単語データ: ${wordCount(wordIndex)}語 登録済み` : '単語データ: 未登録'}
 				</p>
 				{@render importStatus()}
-				{@render firstPageField()}
 				<div class="library-actions">
-					<button disabled={importing} onclick={() => fileInput?.click()}>PDFを取り込み直す</button>
+					<button disabled={importing} onclick={() => zipInput?.click()}>ZIPを読み込み直す</button>
 					<button disabled={importing} onclick={() => wordFileInput?.click()}>
 						単語データを{wordIndex ? '登録し直す' : '登録'}
 					</button>
 					<button class="danger" disabled={importing} onclick={removeLibrary}>端末から削除</button>
 				</div>
-				<p class="fine">← → でユニット移動、Space で Q/A 切替、O で元のページ、/ で単語検索。スマホは左右スワイプで移動。</p>
+				<p class="fine">← → でユニット移動、Space で Q/A 切替、/ で単語検索。スマホは左右スワイプで移動。</p>
+				{@render cropTool()}
 			</section>
 		</aside>
 		{#if drawerOpen}
@@ -676,7 +686,7 @@
 						aria-label={mode === 'both' ? undefined : side === 'Q' ? 'Aを表示' : 'Qを表示'}
 						onclick={toggleSide}
 					>
-						{#each viewKeys(unit, side, showOriginal) as key (key)}
+						{#each viewKeys(unit, side) as key (key)}
 							{#if shownUrls[key]}
 								<span
 									class="image-frame"
@@ -1221,12 +1231,25 @@
 	.library .first-page {
 		justify-content: flex-start;
 	}
-	.toggle {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		font-size: 0.9rem;
-		margin: 4px 0 8px;
+	.crop-tool {
+		margin-top: 20px;
+		padding-top: 12px;
+		border-top: 1px solid var(--border);
+		font-size: 0.85rem;
+	}
+	.crop-tool summary {
+		color: var(--muted);
+		cursor: pointer;
+	}
+	.crop-button {
+		border: 1px solid var(--border);
+		background: var(--surface-2);
+		border-radius: 8px;
+		padding: 8px 12px;
+	}
+	.crop-button:disabled {
+		opacity: 0.5;
+		cursor: default;
 	}
 
 	@media (min-width: 960px) {

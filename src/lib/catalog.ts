@@ -7,12 +7,6 @@ export type Part = 'text' | 'panel';
 /** The page number (1-based) of Unit 1 in the scanned book. */
 export const defaultFirstPage = 54;
 
-/** The imported PDF and its settings, kept next to the cropped images. */
-export const bookFilename = 'book.pdf';
-export const bookSettingsFilename = 'book.json';
-
-export type BookSettings = { firstPage: number; fallbackUnits: number[] };
-
 export const units: readonly number[] = Array.from({ length: unitCount }, (_, index) => index + 1);
 
 export function isUnit(value: number): boolean {
@@ -21,6 +15,12 @@ export function isUnit(value: number): boolean {
 
 export function imageFilename(unit: number, side: Side, part: Part): string {
 	return `unit${String(unit).padStart(3, '0')}_${side}_${part}.jpg`;
+}
+
+/** The unit an image belongs to, or null when the name is not that of a cropped image. */
+export function parseImageFilename(name: string): number | null {
+	const match = /^unit(\d{3})_[QA]_(?:text|panel)\.jpg$/.exec(name);
+	return match && isUnit(Number(match[1])) ? Number(match[1]) : null;
 }
 
 /** Every unit has at least the text image of both sides (the panel is missing when detection failed). */

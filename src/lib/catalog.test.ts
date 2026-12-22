@@ -4,6 +4,7 @@ import {
 	formatUnitRanges,
 	imageFilename,
 	isLegacyImage,
+	parseImageFilename,
 	parseLocation,
 	requiredFilenames
 } from './catalog.ts';
@@ -19,6 +20,13 @@ test('whole images from the ZIP import are recognised as legacy', () => {
 	assert.equal(isLegacyImage('unit001_Q.jpg'), true);
 	assert.equal(isLegacyImage('unit001_Q_text.jpg'), false);
 	assert.equal(isLegacyImage('book.pdf'), false);
+});
+
+test('only names of cropped images are accepted', () => {
+	assert.equal(parseImageFilename('unit232_A_panel.jpg'), 232);
+	assert.equal(parseImageFilename('unit233_A_panel.jpg'), null);
+	assert.equal(parseImageFilename('unit001_Q.jpg'), null);
+	assert.equal(parseImageFilename('._unit001_Q_text.jpg'), null);
 });
 
 test('unit ranges are collapsed for messages', () => {

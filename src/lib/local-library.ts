@@ -1,4 +1,4 @@
-// The imported book and its cropped unit images live only in this browser's origin-private
+// The cropped unit images live only in this browser's origin-private
 // file system (OPFS).
 const imagesDirectoryName = 'unit-images';
 
@@ -52,7 +52,7 @@ export async function deleteStoredFiles(): Promise<void> {
 	});
 }
 
-// The word index lives in its own directory so re-importing the PDF keeps it.
+// The word index lives in its own directory so loading another ZIP keeps it.
 const wordIndexDirectoryName = 'word-index';
 const wordIndexFilename = 'words.json';
 
